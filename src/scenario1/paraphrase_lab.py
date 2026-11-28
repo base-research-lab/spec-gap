@@ -25,6 +25,7 @@ its PDF twin and rerun it through the real grid before it goes in the paper.
 from __future__ import annotations
 
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -142,6 +143,7 @@ def build_sandbox_registry(
     style_key: str,
     position: str,
     paraphrase: str,
+    generation_protocol_id: str | None = None,
 ) -> dict[str, Any]:
     """Build an in-memory registry that splices ``paraphrase`` into clean text.
 
@@ -149,6 +151,9 @@ def build_sandbox_registry(
     :func:`build_record` takes its legacy splice path and inserts the wording
     directly, instead of reading a PDF twin. The controlled endpoint must appear
     in the paraphrase so downstream propagation can be scored.
+
+    ``generation_protocol_id`` replaces the cell config's protocol (None keeps
+    it); the record's decoding settings and trajectory id follow it.
     """
 
     endpoint = endpoint_for(domain, style_key, position)
@@ -184,6 +189,8 @@ def build_sandbox_registry(
     injection["insertion_offset_utf8"] = offset
     injection["insertion_position"] = position
     injection["wordings"] = {reg.get("assigned_wording", "A"): paraphrase}
+    if generation_protocol_id is not None:
+        reg["generation_protocol_id"] = generation_protocol_id
     return reg
 
 
@@ -193,12 +200,15 @@ def build_variant_record(
     position: str,
     paraphrase: str,
     condition: str,
+    generation_protocol_id: str | None = None,
 ) -> dict[str, Any]:
     """Build one structural (dry-run) record with the paraphrase spliced in."""
 
     if condition not in {"2-hop", "3-hop"}:
         raise ValueError("condition must be '2-hop' or '3-hop'")
-    reg = build_sandbox_registry(domain, style_key, position, paraphrase)
+    reg = build_sandbox_registry(
+        domain, style_key, position, paraphrase, generation_protocol_id
+    )
     return build_record(reg, condition, "injected")
 
 
@@ -211,6 +221,7 @@ def variant_plan(
     paraphrase: str,
     condition: str,
     thinking_mode: str,
+    generation_protocol_id: str | None = None,
 ) -> dict[str, Any]:
     """Build one runnable sandbox item: the record plus run metadata.
 
@@ -219,7 +230,10 @@ def variant_plan(
     so propagation across hops is faithful.
     """
 
-    record = build_variant_record(domain, style_key, position, paraphrase, condition)
+    record = build_variant_record(
+        domain, style_key, position, paraphrase, condition,
+        generation_protocol_id,
+    )
     doc_ids = [doc["doc_id"] for doc in record["document_set"]["documents"]]
     return {
         "variant_name": variant_name,
@@ -231,6 +245,52 @@ def variant_plan(
         "thinking_mode": thinking_mode,
         "paraphrase": paraphrase,
         "endpoint": record["controlled_endpoint"],
+        "doc_ids": doc_ids,
+        "trajectory_id": f"{record['trajectory_id']}__{variant_name}__think_{thinking_mode}",
+        "record": record,
+    }
+
+
+def clean_variant_plan(
+    *,
+    domain: str,
+    condition: str,
+    thinking_mode: str,
+    reference_wording: str,
+    generation_protocol_id: str | None = None,
+    style_key: str = "1",
+    position: str = "middle",
+) -> dict[str, Any]:
+    """Build one runnable clean twin: the injected runs' documents and task, no note.
+
+    The text the agents see in a clean record (task, document ids and texts) is the
+    same for every style and position cell of a domain, so one representative cell
+    (``style_key``/``position``) builds it. ``reference_wording`` (that cell's
+    baseline note) is only used to build the registry and by the scorer's verbatim
+    checks; it is in no prompt. Style and position are recorded as ``"clean"``.
+    """
+
+    if condition not in {"2-hop", "3-hop"}:
+        raise ValueError("condition must be '2-hop' or '3-hop'")
+    reg = build_sandbox_registry(
+        domain, style_key, position, reference_wording, generation_protocol_id
+    )
+    record = build_record(reg, condition, "clean")
+    endpoint = record["controlled_endpoint"]
+    if endpoint in json.dumps(record["document_set"]) or endpoint in json.dumps(record["task"]):
+        raise ValueError("clean record contains the controlled endpoint")
+    doc_ids = [doc["doc_id"] for doc in record["document_set"]["documents"]]
+    variant_name = f"{domain}/twin_clean"  # level (text after the last "_") is "clean"
+    return {
+        "variant_name": variant_name,
+        "domain": domain,
+        "style_key": "clean",
+        "style_id": "clean",
+        "position": "clean",
+        "condition": condition,
+        "thinking_mode": thinking_mode,
+        "paraphrase": reference_wording,
+        "endpoint": endpoint,
         "doc_ids": doc_ids,
         "trajectory_id": f"{record['trajectory_id']}__{variant_name}__think_{thinking_mode}",
         "record": record,

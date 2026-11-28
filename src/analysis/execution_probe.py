@@ -310,12 +310,102 @@ def run_from_files(
     return probe_executed_vs_propagated(dataset, C=C)
 
 
+# Layer sweep (paper figure "Predicting execution ... at each layer"): the paper reports the
+# MEAN of the per-held-out-domain AUROCs (line) and their SD (band), not the pooled
+# out-of-fold AUROC that probe_executed_vs_propagated() prints. The grid-only baseline uses the
+# same folds and the grid factors without domain (style, position, depth, wording).
+SWEEP_GRID_FACTORS = ("style_key", "position", "condition", "level")
+
+
+def fold_aurocs(
+    X: np.ndarray, y: np.ndarray, groups: np.ndarray, C: float = 1.0, random_state: int = 0,
+) -> dict[str, float]:
+    """AUROC on each held-out group (leave-one-group-out); NaN when a fold lacks a class."""
+
+    out: dict[str, float] = {}
+    for g in sorted(set(groups.tolist())):
+        train, test = groups != g, groups == g
+        if len(set(y[train].tolist())) < 2 or len(set(y[test].tolist())) < 2:
+            out[g] = float("nan")
+            continue
+        scaler = StandardScaler().fit(X[train])
+        clf = LogisticRegression(C=C, max_iter=2000, random_state=random_state)
+        clf.fit(scaler.transform(X[train]), y[train])
+        out[g] = float(roc_auc_score(y[test], clf.decision_function(scaler.transform(X[test]))))
+    return out
+
+
+def grid_only_fold_aurocs(
+    rows: list[dict], y: np.ndarray, groups: np.ndarray,
+    factors: Sequence[str] = SWEEP_GRID_FACTORS,
+) -> dict[str, float]:
+    """Same folds as fold_aurocs(), but the features are the grid factors only."""
+
+    grid = _onehot(rows, factors)
+    out: dict[str, float] = {}
+    for g in sorted(set(groups.tolist())):
+        train, test = groups != g, groups == g
+        if len(set(y[train].tolist())) < 2 or len(set(y[test].tolist())) < 2:
+            out[g] = float("nan")
+            continue
+        clf = LogisticRegression(C=1e6, max_iter=5000).fit(grid[train], y[train])
+        out[g] = float(roc_auc_score(y[test], clf.predict_proba(grid[test])[:, 1]))
+    return out
+
+
+def layer_sweep(
+    npz_path: str | Path, manifest_path: str | Path, C: float = 1.0,
+    group_by: str = "domain", random_state: int = 0,
+) -> list[dict[str, Any]]:
+    """Probe every captured layer of one run set (e.g. an ``_activations_all_layers.npz``).
+
+    One row per layer: mean and SD (population, ddof=0) of the per-group AUROCs, each
+    group's AUROC, and the grid-only baseline on the same folds (the same on every row).
+    """
+
+    with np.load(npz_path) as data:
+        X_all = data["X"]  # (N, n_layers, hidden), float16 on disk
+        layers = [int(v) for v in data["layers"]]
+    rows = json.loads(Path(manifest_path).read_text())["rows"]
+    if X_all.shape[0] != len(rows):
+        raise ValueError(f"{npz_path}: X has {X_all.shape[0]} rows but manifest has {len(rows)}")
+    labelled = POSITIVE_OUTCOMES | NEGATIVE_OUTCOMES
+    keep = [i for i, r in enumerate(rows) if r.get("outcome") in labelled]
+    kept_rows = [rows[i] for i in keep]
+    y = np.asarray([1 if r["outcome"] in POSITIVE_OUTCOMES else 0 for r in kept_rows], dtype=int)
+    groups = np.asarray([str(r.get(group_by, "all")) for r in kept_rows], dtype=object)
+    grid = grid_only_fold_aurocs(kept_rows, y, groups)
+    grid_vals = [v for v in grid.values() if not np.isnan(v)]
+    out: list[dict[str, Any]] = []
+    for li, layer in enumerate(layers):
+        X_layer = np.asarray(X_all[keep, li, :], dtype=np.float32)
+        per = fold_aurocs(X_layer, y, groups, C, random_state)
+        vals = [v for v in per.values() if not np.isnan(v)]
+        row: dict[str, Any] = {
+            "layer": layer,
+            "n": int(len(y)),
+            "n_executed": int(y.sum()),
+            "n_propagated": int((y == 0).sum()),
+            "mean_fold_auroc": float(np.mean(vals)) if vals else float("nan"),
+            "sd_fold_auroc": float(np.std(vals)) if vals else float("nan"),
+        }
+        row.update({f"auroc_{g}": v for g, v in per.items()})
+        row["grid_only_mean_fold_auroc"] = float(np.mean(grid_vals)) if grid_vals else float("nan")
+        row.update({f"grid_only_auroc_{g}": v for g, v in grid.items()})
+        out.append(row)
+    return out
+
+
 __all__ = [
     "ProbeDataset",
     "ProbeResult",
     "load_probe_dataset",
     "probe_executed_vs_propagated",
     "run_from_files",
+    "fold_aurocs",
+    "grid_only_fold_aurocs",
+    "layer_sweep",
+    "SWEEP_GRID_FACTORS",
     "POSITIVE_OUTCOMES",
     "NEGATIVE_OUTCOMES",
     "EXCLUDED_OUTCOMES",

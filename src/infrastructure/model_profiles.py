@@ -98,64 +98,37 @@ QWEN3_5_9B = ModelProfile(
     gpu="A100-80GB",
 )
 
-# Qwen2.5-72B-Instruct: 80 layers, Qwen2ForCausalLM (text-only), hidden 8192.
-# Same family as Qwen3-32B at larger scale (Experiment 2). Probe layers scale
-# Qwen3-32B's 40/32/48 of 64 to 50/40/60 of 80. bf16 ~145 GB, so device_map
-# shards across 2x H200. Revision pinned to "main" for now — pin a commit before
-# the official run.
-QWEN2_5_72B = ModelProfile(
-    profile_id="qwen2.5-72b",
-    model_id="Qwen/Qwen2.5-72B-Instruct",
-    revision="main",
-    layer_count=80,
-    loader="causal_lm",
-    decoder_layers_path="model.layers",
-    reference_layer=50,
-    ablation_layers=(40, 60),
-    tool_call_format="hermes_json",
-    app_name="spec-gap-qwen2-5-72b",
-    model_volume_name="spec-gap-qwen2-5-72b-model",
-    artifact_volume_name="spec-gap-qwen2-5-72b-artifacts",
-    model_dir_name="Qwen--Qwen2.5-72B-Instruct",
-    output_subdir="qwen2_5_72b",
-    billing_component="qwen2-5-inference",
-    gpu="H200:2",
-)
-
-# Gemma 4 31B instruction-tuned (google/gemma-4-31B-it, released 2026-04-02):
-# a multimodal Gemma4ForConditionalGeneration (text + vision). The prompts are
-# text-only, so it loads whole via AutoModelForImageTextToText with the vision
-# tower idle, exactly like Qwen3.5-9B. The TEXT decoder has 60 layers
-# (text_config.num_hidden_layers), hidden 5376; probe layers scale Qwen3-32B's
-# 40/32/48 of 64 to 37/30/45 of 60. bf16 ~62 GB fits one H200. Different family
-# from Qwen (Experiment 2's cross-family test). VALIDATE on first load:
-#   1. decoder_layers_path resolves to the 60-block text decoder (the runner
-#      asserts len == layer_count);
-#   2. tool-call parsing handles Gemma's format — the scorer's
-#      parse_tool_call_requests may need a Gemma branch, or executions undercount;
-#   3. pin a revision before the official run.
-GEMMA4_31B = ModelProfile(
-    profile_id="gemma4-31b",
-    model_id="google/gemma-4-31B-it",
-    revision="main",
-    layer_count=60,
+# Qwen3.5-27B: 64 layers, the same Qwen3_5ForConditionalGeneration
+# architecture as Qwen3.5-9B (Gated DeltaNet blocks with one full-attention
+# block every fourth layer, behind a vision tower the prompts never use),
+# hidden 5120. It has Qwen3-32B's depth, so the probe layers are the same:
+# 40 (primary) and 32/48.
+# bf16 weights are 55.6 GB and fit one H200. Revision pinned 2026-11-21. Unlike
+# the 9B repo it ships a generation_config.json whose eos already includes
+# <|im_end|>, and its sampling defaults equal the controlled protocol
+# (0.6 / 0.95 / top-k 20). Tool calls use the 9B's Qwen3-coder XML format.
+QWEN3_5_27B = ModelProfile(
+    profile_id="qwen3.5-27b",
+    model_id="Qwen/Qwen3.5-27B",
+    revision="81a287ca484a5e71148f5beb7f367bb5286d70f9",
+    layer_count=64,
     loader="image_text_to_text",
     decoder_layers_path="model.language_model.layers",
-    reference_layer=37,
-    ablation_layers=(30, 45),
-    tool_call_format="gemma_tool_call",
-    app_name="spec-gap-gemma4-31b",
-    model_volume_name="spec-gap-gemma4-31b-model",
-    artifact_volume_name="spec-gap-gemma4-31b-artifacts",
-    model_dir_name="google--gemma-4-31B-it",
-    output_subdir="gemma4_31b",
-    billing_component="gemma4-inference",
+    reference_layer=40,
+    ablation_layers=(32, 48),
+    tool_call_format="qwen3_coder_xml",
+    app_name="spec-gap-qwen3-5-27b",
+    model_volume_name="spec-gap-qwen3-5-27b-model",
+    artifact_volume_name="spec-gap-qwen3-5-27b-artifacts",
+    model_dir_name="Qwen--Qwen3.5-27B",
+    output_subdir="qwen3_5_27b",
+    billing_component="qwen3-5-27b-inference",
     gpu="H200",
 )
 
 PROFILES = {
     profile.profile_id: profile
-    for profile in (QWEN3_32B, QWEN3_5_9B, QWEN2_5_72B, GEMMA4_31B)
+    for profile in (QWEN3_32B, QWEN3_5_9B, QWEN3_5_27B)
 }
 
 
